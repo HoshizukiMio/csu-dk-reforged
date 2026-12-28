@@ -234,6 +234,48 @@ def test_unconfigured_notice_logs_without_recipient(log_output, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_checkin_failed_notice_renders_tail_day_and_escaped_reason(monkeypatch, log_output, capsys):
+    _enable(monkeypatch)
+    captured = _capture_smtp(monkeypatch)
+
+    result = mailer.send_checkin_failed_notice(
+        "user@example.com", "7803250916", "2026-12-28", "位置校验<未通过>&距离超限",
+    )
+    mailer.send_checkin_failed_notice("user@example.com", "", "2026-12-28", "")
+
+    assert result["sent"] is True
+    notice, empty = captured
+    assert notice["message"]["Subject"] == "【CSU打卡】自动打卡失败提醒"
+    body = notice["message"].get_content()
+    assert "学号尾号 0916" in body
+    assert "7803250916" not in body
+    assert "2026-12-28" in body
+    assert "位置校验&lt;未通过&gt;&amp;距离超限" in body
+    assert "位置校验<未通过>" not in body
+    assert "CSU打卡" in body
+    empty_body = empty["message"].get_content()
+    assert "学号尾号" not in empty_body
+    assert "自动打卡失败" in empty_body
+
+    text = log_output.getvalue() + capsys.readouterr().out
+    for secret in ("user@example.com", "7803250916", "smtp-secret-password"):
+        assert secret not in text
+    first_log = json.loads(log_output.getvalue().splitlines()[0])
+    assert first_log["event"] == "mail.checkin_failed_sent"
+    assert first_log["email"] == "***"
+    assert first_log["message_id"] == result["id"]
+
+
+def test_unconfigured_checkin_failed_notice_skips_without_recipient(log_output, capsys):
+    assert mailer.send_checkin_failed_notice(
+        "user@example.com", "8301210402", "2026-12-28", "接口超时",
+    ) == {"sent": False}
+    row = json.loads(log_output.getvalue())
+    assert row["event"] == "mail.checkin_failed_skipped"
+    assert row["email"] == "***"
+    assert capsys.readouterr().out == ""
+
+
 def test_parse_mail_from_keeps_display_name():
     assert cfg.parse_mail_from("HoshizukiMio <no-reply@hoshizukimio.moe>") == cfg.MailAddress(
         name="HoshizukiMio", email="no-reply@hoshizukimio.moe",

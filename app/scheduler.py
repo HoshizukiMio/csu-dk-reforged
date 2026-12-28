@@ -22,10 +22,17 @@ from .checkin import (
     sweep_login_state,
 )
 from .clock import local_now, parse_local, to_local_iso
-from .domain import DAY_SETTLED, Trigger
+from .domain import DAY_SETTLED, AuthError, CheckinStatus, Trigger
 from .errors import AppError
+from .locks import lock_for
 from .log import log_event
-from .notifications import retry_credential_notices, retry_schedule_notices
+from .notifications import (
+    queue_checkin_failure_notice,
+    retry_checkin_failure_notices,
+    retry_credential_notices,
+    retry_schedule_notices,
+    send_checkin_failure_notice,
+)
 from .redaction import scrub_detail
 from .validate import account_checkin_window, before_account_start, to_minutes
 
@@ -81,6 +88,40 @@ def _checkin_started(now: datetime) -> bool:
     return now.hour * 60 + now.minute >= to_minutes(cfg.config.checkin_start)
 
 
+def _attempt_window(account: dict, now: datetime) -> tuple[datetime, datetime]:
+    start, end = _daily_bounds(now)
+    acct_start, acct_end = _account_bounds(account, now)
+    return max(start, acct_start), min(end, acct_end)
+
+
+def _maybe_notify_exhausted(account: dict, now: datetime, result: dict) -> None:
+    """当日定时打卡重试耗尽（或遇到非密码错误类认证冻结）且仍未结算时，登记并尝试发送提醒邮件。"""
+    if (result.get("status") != CheckinStatus.FAILED
+            or result.get("deferred")
+            or result.get("paused_until")):
+        return
+    account_id = account["id"]
+    with lock_for(f"account:{account_id}"):
+        fresh = db.get_account_by_id(account_id)
+        if not fresh or fresh.get("auth_error") == AuthError.BAD_CREDENTIALS:
+            return
+        daily_start, daily_end = _daily_bounds(now)
+        if _done_in_window(fresh, daily_start, daily_end):
+            return
+        win_start, win_end = _attempt_window(fresh, now)
+        end_bound = min(daily_end, max(win_end, local_now(cfg.config.tz)))
+        attempts = db.list_records_in_window(
+            account_id, Trigger.SCHEDULE,
+            to_local_iso(win_start), to_local_iso(end_bound),
+            MAX_ATTEMPTS_PER_DAY, exclude_waiting=True,
+        )
+        if len(attempts) < MAX_ATTEMPTS_PER_DAY and not fresh.get("auth_error"):
+            return
+        day = to_local_iso(now)[:10]
+        queue_checkin_failure_notice(account_id, day, str(result.get("message") or "自动打卡失败"))
+        send_checkin_failure_notice(account_id)
+
+
 def _ready(account: dict, now: datetime, force: bool = False) -> bool:
     if is_verifying(account["id"]):
         return False
@@ -129,6 +170,8 @@ def run_batch(trigger: Trigger | str = Trigger.SCHEDULE, force: bool = False,
             continue
         log_event("checkin.batch", account_id=account["id"], status=result["status"],
                   message=scrub_detail(result["message"]))
+        if trigger == Trigger.SCHEDULE:
+            _maybe_notify_exhausted(account, now, result)
     return results
 
 
@@ -147,6 +190,9 @@ def run_verifications() -> list[tuple[dict, dict]]:
             continue
         if result:
             results.append((account, result))
+            if task.get("trigger") == Trigger.SCHEDULE:
+                ref_now = parse_local(task["run_at"]) if task.get("run_at") else local_now(cfg.config.tz)
+                _maybe_notify_exhausted(account, ref_now, result)
     return results
 
 
@@ -189,10 +235,11 @@ def maintenance() -> None:
         sessions = db.purge_expired_sessions(to_local_iso(now))
         records = db.purge_old_records(to_local_iso(now - timedelta(days=cfg.config.record_retention_days)))
         verifications = db.purge_verifications(to_local_iso(now - timedelta(days=1)))
+        failure_notices = db.purge_checkin_failure_notices((now - timedelta(days=2)).date().isoformat())
         sweep_login_state()
-        if codes or sessions or records or verifications:
+        if codes or sessions or records or verifications or failure_notices:
             log_event("maintenance.purged", codes=codes, sessions=sessions, records=records,
-                      verifications=verifications)
+                      verifications=verifications, failure_notices=failure_notices)
     except Exception as error:  # noqa: BLE001 - 清理失败只记日志，不能拖垮调度线程
         print(f"[maintenance] 清理失败：{error}", flush=True)
 
@@ -222,6 +269,7 @@ def tick() -> None:
         refresh_logins()
     retry_credential_notices()
     retry_schedule_notices()
+    retry_checkin_failure_notices()
 
 
 def start_scheduler() -> BackgroundScheduler | None:

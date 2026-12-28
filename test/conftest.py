@@ -68,8 +68,10 @@ def _reset_credential_notices():
     from app import db
 
     db._exec("DELETE FROM credential_notices")
+    db._exec("DELETE FROM checkin_failure_notices")
     yield
     db._exec("DELETE FROM credential_notices")
+    db._exec("DELETE FROM checkin_failure_notices")
 
 
 @pytest.fixture(autouse=True)

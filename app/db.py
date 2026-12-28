@@ -42,7 +42,9 @@ def transaction() -> Iterator[None]:
 
 
 _SCHEMA = (pathlib.Path(__file__).with_name("schema.sql")).read_text()
-_ADDITIVE_TABLES = frozenset({"verifications", "credential_notices", "schedule_notices"})
+_ADDITIVE_TABLES = frozenset({
+    "verifications", "credential_notices", "schedule_notices", "checkin_failure_notices",
+})
 # 允许自动迁移的字段及其定义；键同时充当白名单。
 _ADDITIVE_COLUMN_DDL = {
     ("accounts", "checkin_start"): "TEXT",
@@ -389,7 +391,8 @@ def get_account_by_id(account_id: int) -> dict | None:
 
 def get_account_notification_target(account_id: int) -> dict | None:
     return _one(
-        """SELECT a.csu_username, a.auth_error, a.enabled, a.user_id, u.email
+        """SELECT a.csu_username, a.auth_error, a.enabled, a.user_id,
+                  a.last_status, a.last_run_at, u.email
            FROM accounts a JOIN users u ON u.id = a.user_id
            WHERE a.id = ?""",
         (account_id,),
@@ -537,3 +540,55 @@ def attempt_schedule_notice(account_id: int, next_at: str) -> None:
 
 def delete_schedule_notice(account_id: int) -> None:
     _exec("DELETE FROM schedule_notices WHERE account_id = ?", (account_id,))
+
+
+def queue_checkin_failure_notice(account_id: int, day: str, reason: str, next_at: str) -> bool:
+    """登记当日打卡失败提醒；同一账号同一天仅保留一条。"""
+    cursor = _exec(
+        """INSERT INTO checkin_failure_notices (account_id, day, reason, sent, attempts, next_at)
+           VALUES (?, ?, ?, 0, 0, ?)
+           ON CONFLICT(account_id) DO UPDATE SET
+             day = excluded.day,
+             reason = excluded.reason,
+             sent = 0,
+             attempts = 0,
+             next_at = excluded.next_at
+           WHERE checkin_failure_notices.day != excluded.day""",
+        (account_id, day, reason, next_at),
+    )
+    return cursor.rowcount > 0
+
+
+def get_checkin_failure_notice(account_id: int) -> dict | None:
+    return _one("SELECT * FROM checkin_failure_notices WHERE account_id = ?", (account_id,))
+
+
+def due_checkin_failure_notices(now: str, max_attempts: int, limit: int) -> list[dict]:
+    return _all(
+        """SELECT * FROM checkin_failure_notices
+           WHERE sent = 0 AND next_at <= ? AND attempts < ?
+           ORDER BY next_at, account_id LIMIT ?""",
+        (now, max_attempts, limit),
+    )
+
+
+def attempt_checkin_failure_notice(account_id: int, next_at: str) -> None:
+    _exec(
+        "UPDATE checkin_failure_notices SET attempts = attempts + 1, next_at = ? WHERE account_id = ?",
+        (next_at, account_id),
+    )
+
+
+def mark_checkin_failure_notice_sent(account_id: int, day: str) -> None:
+    _exec(
+        "UPDATE checkin_failure_notices SET sent = 1 WHERE account_id = ? AND day = ?",
+        (account_id, day),
+    )
+
+
+def delete_checkin_failure_notice(account_id: int) -> None:
+    _exec("DELETE FROM checkin_failure_notices WHERE account_id = ?", (account_id,))
+
+
+def purge_checkin_failure_notices(before_day: str) -> int:
+    return _exec("DELETE FROM checkin_failure_notices WHERE day < ?", (before_day,)).rowcount

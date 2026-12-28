@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS schedule_notices (
   attempts      INTEGER NOT NULL DEFAULT 0,
   next_at       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS checkin_failure_notices (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  day        TEXT NOT NULL,
+  reason     TEXT NOT NULL,
+  sent       INTEGER NOT NULL DEFAULT 0,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  next_at    TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash  TEXT PRIMARY KEY,
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

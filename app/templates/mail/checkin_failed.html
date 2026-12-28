@@ -1,0 +1,22 @@
+{% extends "mail/base.html" %}
+{% block title %}自动打卡失败提醒 · CSU打卡{% endblock %}
+{% block badge %}
+<span style="display:inline-block;padding:4px 10px;border-radius:9999px;font-size:12px;font-weight:600;background-color:#3b131d;border:1px solid #f87171;color:#fecaca;">打卡失败</span>
+{% endblock %}
+{% block content %}
+<div style="margin:0 0 16px;padding:15px 18px;border-radius:14px;background-color:#261018;border:1px solid #7f2d3a;color:#fecaca;font-size:14px;line-height:1.65;">
+  {%- if username_tail -%}
+  <strong style="color:#ffffff;">学号尾号 {{ username_tail }}</strong> 在 {{ day }} 的自动打卡经多次重试后仍未成功，请及时检查并手动完成打卡。
+  {%- else -%}
+  {{ day }} 的自动打卡经多次重试后仍未成功，请及时检查并手动完成打卡。
+  {%- endif -%}
+</div>
+<div style="margin:0 0 18px;padding:14px 16px;border-radius:14px;background-color:#060c1b;border:1px solid #1e2d4a;font-size:13px;color:#cbd5e1;line-height:1.65;">
+  <div style="font-size:12px;font-weight:600;color:#94a3b8;margin:0 0 6px;">最近一次失败原因</div>
+  <div style="color:#f8fafc;word-break:break-word;">{{ reason }}</div>
+</div>
+<p style="margin:0 0 18px;font-size:13px;color:#cbd5e1;">请登录控制台查看最近打卡记录，或前往学校微信小程序确认今日是否已完成打卡。</p>
+<div style="margin:0;">
+  <a href="https://csudk.hoshizukimio.moe" style="display:inline-block;padding:10px 20px;border-radius:12px;background-color:#2563eb;background-image:linear-gradient(135deg,#0ea5e9 0%,#6366f1 100%);border:1px solid #7dd3fc;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;">前往 CSU打卡 查看详情</a>
+</div>
+{% endblock %}

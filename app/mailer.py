@@ -17,6 +17,7 @@ from .log import log_event
 VERIFICATION_CODE_SUBJECT = "【CSU打卡】登录验证码"
 CREDENTIAL_INVALID_SUBJECT = "【CSU打卡】账号登录异常"
 SCHEDULE_RESET_SUBJECT = "【CSU打卡】打卡时间已调整"
+CHECKIN_FAILED_SUBJECT = "【CSU打卡】自动打卡失败提醒"
 TIMEOUT_SECONDS = 15
 _ENV = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"),
@@ -123,4 +124,20 @@ def send_schedule_reset_notice(email: str, username: str, not_before: str, start
         "schedule_reset", username_tail=username[-4:] if username else "",
         not_before=not_before, start=start, end=end))
     log_event("mail.schedule_reset_sent", email=email, message_id=result["id"])
+    return result
+
+
+def send_checkin_failed_notice(email: str, username: str, day: str, reason: str) -> dict:
+    """通知用户当日自动打卡重试耗尽仍失败。"""
+    if not mailer_enabled():
+        log_event("mail.checkin_failed_skipped", email=email, reason="未配置打卡失败提醒邮件")
+        return {"sent": False}
+
+    result = _send(email, CHECKIN_FAILED_SUBJECT, _render(
+        "checkin_failed",
+        username_tail=username[-4:] if username else "",
+        day=day,
+        reason=reason or "自动打卡失败",
+    ))
+    log_event("mail.checkin_failed_sent", email=email, message_id=result["id"])
     return result
