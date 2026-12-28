@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}CSU打卡 · 账号列表{% endblock %}
+{% block content %}
+<div class="page-stack animate-enter">
+  <header class="site-header surface-glass">
+    <div class="brand-block">
+      <div class="label-caps brand-eyebrow">CSU AUTO CHECK-IN</div>
+      <h1>CSU打卡</h1>
+    </div>
+    <div class="status">
+      <span id="who-email">{{ email }}</span>
+      <div class="segmented" role="group" aria-label="主题切换">
+        <button type="button" class="segmented-item" data-theme-btn="light">☀️ 亮色</button>
+        <button type="button" class="segmented-item" data-theme-btn="system">🖥️ 自动</button>
+        <button type="button" class="segmented-item" data-theme-btn="dark">🌙 暗色</button>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" hx-post="/ui/logout" hx-swap="none">登出</button>
+    </div>
+  </header>
+
+  <script src="/static/form.js"></script>
+
+  {% include "partials/form.html" %}
+  {% include "partials/accounts.html" %}
+  {% include "partials/records.html" %}
+</div>
+{% endblock %}
