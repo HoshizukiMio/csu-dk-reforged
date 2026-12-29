@@ -187,13 +187,14 @@ def test_xcx_login_uses_caslogin_xcx_and_rsa_login_h5(monkeypatch):
     assert len(base64.b64decode(captured["data"])) == 256
 
 
-def test_submit_dk_sends_minimal_new_h5_payload(monkeypatch):
+def test_submit_dk_sends_dec29_h5_payload(monkeypatch):
     import json
     from types import SimpleNamespace
 
     from app.csu.des import des_decrypt
 
     client = ZhxgClient(casual="AbCdEf12GhIjKl34", token="tok")
+    xcx_client = ZhxgClient(casual="AbCdEf12GhIjKl34", token="tok", login_mode="xcx")
     sent = []
 
     def fake_post(url, **kwargs):
@@ -201,11 +202,45 @@ def test_submit_dk_sends_minimal_new_h5_payload(monkeypatch):
         return SimpleNamespace(status_code=200, json=lambda: {"code": "200", "data": None})
 
     monkeypatch.setattr(client, "_post", fake_post)
-    client.submit_dk(112.93, 28.15, "校内住宿打卡", "升华8栋")
-    client.submit_dk(112.93, 28.15, "留校打卡", "中南大学", sfwcdk=1)
+    monkeypatch.setattr(xcx_client, "_post", fake_post)
 
-    assert sent[0][1] == {"jd": 112.93, "wd": 28.15, "dkbc": "校内住宿打卡", "dkdz": "升华8栋"}
-    assert sent[1][1] == {"jd": 112.93, "wd": 28.15, "dkbc": "留校打卡", "dkdz": "中南大学", "sfwcdk": 1}
+    client.submit_dk(
+        112.93, 28.15, "校内住宿打卡", "升华8栋",
+        dk_nonce="nonce-abc", dwsj=1798554561202, accuracy=18.5,
+        dksf="湖南省", dkcs="长沙市岳麓区",
+    )
+    xcx_client.submit_dk(
+        112.93, 28.15, "留校打卡", "中南大学", sfwcdk=1,
+        dk_nonce="nonce-xyz", dwsj=1798554562000, accuracy=20,
+    )
+
+    assert sent[0][1] == {
+        "jd": 112.93,
+        "wd": 28.15,
+        "dkbc": "校内住宿打卡",
+        "dkdz": "升华8栋",
+        "dksf": "湖南省",
+        "dkcs": "长沙市岳麓区",
+        "dkNonce": "nonce-abc",
+        "accuracy": 18.5,
+        "dwsj": 1798554561202,
+        "dwly": "navigator",
+        "wxCode": "",
+    }
+    assert sent[1][1] == {
+        "jd": 112.93,
+        "wd": 28.15,
+        "dkbc": "留校打卡",
+        "dkdz": "中南大学",
+        "dksf": "",
+        "dkcs": "",
+        "dkNonce": "nonce-xyz",
+        "accuracy": 20,
+        "dwsj": 1798554562000,
+        "dwly": "miniprogram",
+        "wxCode": "",
+        "sfwcdk": 1,
+    }
 
 
 def test_auth_expired_and_transient_error_classification():

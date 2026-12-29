@@ -98,6 +98,18 @@ def base() -> tuple[float, float]:
     return _coord(_seed().get("base")) or DEFAULT_BASE
 
 
+def region_for(point: tuple[float, float]) -> tuple[str, str]:
+    """根据坐标推导省与市+区县（覆盖中南大学长沙各校区，其他地区留空）。"""
+    jd, wd = point
+    if 112.7 <= jd <= 113.3 and 27.9 <= wd <= 28.5:
+        if jd < 112.965:
+            return "湖南省", "长沙市岳麓区"
+        if wd >= 28.205:
+            return "湖南省", "长沙市开福区"
+        return "湖南省", "长沙市天心区"
+    return "", ""
+
+
 def resolve(school_name: str) -> tuple[float, float] | None:
     name = (school_name or "").strip()
     if not name:

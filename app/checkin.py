@@ -1,6 +1,7 @@
 """打卡引擎：登录态维护 + 执行一次打卡。"""
 from __future__ import annotations
 
+import random
 import threading
 import time
 from datetime import timedelta
@@ -65,6 +66,7 @@ _NO_TASK_EXACT = frozenset({
 })
 _NO_TASK_HINTS = ("无需打卡", "没有打卡事项", "无打卡事项", "免打卡")
 _WX_VERIFY_HINTS = ("微信校验", "确认打卡微信", "小程序打卡", "请在微信", "openid", "wxcode", "wx_code")
+_NONCE_REFRESH_HINT = "请刷新页面后重新打卡"
 
 
 class _UpstreamTransientError(Exception):
@@ -634,36 +636,37 @@ def _recent_dz(client: ZhxgClient) -> str:
 
 
 def _submit_other(client: ZhxgClient, account: dict, data: dict,
-                  dklb: str) -> tuple[CheckinStatus, str, str | None] | None:
+                  dklb: str, fetched_at: float | None = None) -> tuple[CheckinStatus, str, str | None] | None:
     """其他类型使用已有坐标和历史地点提交。"""
     coord = _other_coord(account)
     radius = cfg.config.checkin_jitter_meters
     jd, wd = buildings.scatter(coord, radius) if radius > 0 else coord
     name = _recent_dz(client) or cfg.config.other_dkdz
     log_event("checkin.other_type", account_id=account["id"], dkdz=name, radius_m=radius)
-    return _submit_at(client, account, data, dklb, (jd, wd), name)
+    return _submit_at(client, account, data, dklb, (jd, wd), name, fetched_at=fetched_at)
 
 
 def _submit_unrestricted(client: ZhxgClient, account: dict, data: dict,
-                         dklb: str) -> tuple[CheckinStatus, str, str | None] | None:
+                         dklb: str, fetched_at: float | None = None) -> tuple[CheckinStatus, str, str | None] | None:
     """不限位置打卡（如请假期间 bxwz=1）：不覆盖原楼栋，直接提交。"""
     coord = _coords_for(account) or buildings.base()
     radius = cfg.config.checkin_jitter_meters
     jd, wd = buildings.scatter(coord, radius) if radius > 0 else coord
     name = account.get("dkdz") or _recent_dz(client) or cfg.config.other_dkdz
     log_event("checkin.unrestricted_location", account_id=account["id"], dklb=dklb, dkdz=name, radius_m=radius)
-    return _submit_at(client, account, data, dklb, (jd, wd), name)
+    return _submit_at(client, account, data, dklb, (jd, wd), name, fetched_at=fetched_at)
 
 
 def _submit_direct_pa(client: ZhxgClient, account: dict, data: dict,
-                      dklb: str, coord: tuple[float, float]) -> tuple[CheckinStatus, str, str | None] | None:
+                      dklb: str, coord: tuple[float, float],
+                      fetched_at: float | None = None) -> tuple[CheckinStatus, str, str | None] | None:
     """新版 H5 平安打卡兼容路径：位置预检接口不可用时，使用已保存坐标直接提交。"""
     radius = cfg.config.checkin_jitter_meters
     jd, wd = buildings.scatter(coord, radius) if radius > 0 else coord
     name = account.get("dkdz") or _recent_dz(client) or cfg.config.other_dkdz
     log_event("checkin.pa_direct_submit", level="warning", account_id=account["id"],
               dkdz=name, radius_m=radius)
-    return _submit_at(client, account, data, dklb, (jd, wd), name)
+    return _submit_at(client, account, data, dklb, (jd, wd), name, fetched_at=fetched_at)
 
 
 def _relogin_for_checkin(account: dict) -> ZhxgClient:
@@ -676,12 +679,60 @@ def _relogin_for_checkin(account: dict) -> ZhxgClient:
         raise
 
 
+def _compute_dwsj(data: dict, fetched_at: float) -> int:
+    """按学校返回的 fwqsj 对齐定位时间戳（毫秒），与新版 H5 locatedAt + serverOffset 一致。"""
+    raw = data.get("fwqsj")
+    try:
+        server_ms = float(raw) if raw is not None and raw != "" else 0.0
+    except (TypeError, ValueError):
+        server_ms = 0.0
+    if server_ms > 0:
+        elapsed_ms = max(0.0, (time.monotonic() - fetched_at) * 1000.0)
+        return round(server_ms + elapsed_ms)
+    return int(time.time() * 1000)
+
+
+def _location_accuracy() -> float:
+    return round(random.uniform(12.0, 35.0), 1)
+
+
+def _refresh_punch_ticket(client: ZhxgClient, dklb: str) -> tuple[dict, float] | None:
+    """重新查询 queryKqDkbc 以刷新一次性 dkNonce 和 fwqsj。"""
+    try:
+        response = client.dk_status(dklb=dklb)
+    except Exception:  # noqa: BLE001 - 刷新失败则交由后续报错
+        return None
+    if str(response.get("code") or "") == OK_CODE and isinstance(response.get("data"), dict):
+        return response["data"], time.monotonic()
+    return None
+
+
 def _submit_at(client: ZhxgClient, account: dict, data: dict, dklb: str,
-               coord: tuple[float, float], name: str) -> tuple[CheckinStatus, str, str | None] | None:
-    dkbc = data.get("dkbc") or ""
+               coord: tuple[float, float], name: str,
+               fetched_at: float | None = None) -> tuple[CheckinStatus, str, str | None] | None:
+    ticket_data = data
+    ticket_at = time.monotonic() if fetched_at is None else fetched_at
+    dksf, dkcs = buildings.region_for(coord)
+    dwly = "miniprogram" if getattr(client, "login_mode", "h5") == "xcx" else "navigator"
+    accuracy = _location_accuracy()
+
     for attempt in range(2):
+        dkbc = str(ticket_data.get("dkbc") or data.get("dkbc") or "")
+        dk_nonce = str(ticket_data.get("dkNonce") or "")
+        dwsj = _compute_dwsj(ticket_data, ticket_at)
         try:
-            result = client.submit_dk(jd=coord[0], wd=coord[1], dkbc=dkbc, dkdz=name)
+            result = client.submit_dk(
+                jd=coord[0],
+                wd=coord[1],
+                dkbc=dkbc,
+                dkdz=name,
+                dk_nonce=dk_nonce,
+                dwsj=dwsj,
+                accuracy=accuracy,
+                dwly=dwly,
+                dksf=dksf,
+                dkcs=dkcs,
+            )
         except (requests.RequestException, TimeoutError, ConnectionError, ExitUnreachableError) as error:
             log_event("checkin.submit_unknown", level="warning", account_id=account["id"],
                       detail=scrub_detail(str(error)))
@@ -690,7 +741,27 @@ def _submit_at(client: ZhxgClient, account: dict, data: dict, dklb: str,
             log_event("checkin.submit_relogin", level="warning", account_id=account["id"],
                       upstream_status=str(result.get("code") or result.get("_http_status") or ""))
             client = _relogin_for_checkin(account)
+            refreshed = _refresh_punch_ticket(client, dklb)
+            if refreshed is not None:
+                ticket_data, ticket_at = refreshed
+                if flag_true(ticket_data.get("sfydk")):
+                    dksj = _format_dksj(ticket_data.get("dksj"))
+                    return CheckinStatus.SUCCESS, f"打卡成功（{dksj}）", dksj
             continue
+        if (attempt == 0 and str(result.get("code") or "") != OK_CODE
+                and _NONCE_REFRESH_HINT in str(result.get("message") or "")):
+            log_event("checkin.submit_nonce_refresh", level="warning", account_id=account["id"],
+                      dklb=dklb)
+            refreshed = _refresh_punch_ticket(client, dklb)
+            if refreshed is not None:
+                ticket_data, ticket_at = refreshed
+                if flag_true(ticket_data.get("sfydk")):
+                    dksj = _format_dksj(ticket_data.get("dksj"))
+                    return CheckinStatus.SUCCESS, f"打卡成功（{dksj}）", dksj
+                if flag_false(ticket_data.get("kdk")):
+                    reason = str(ticket_data.get("bkyy") or result.get("message") or "当前不可打卡")
+                    return CheckinStatus.FAILED, f"当前不可打卡：{reason}", None
+                continue
         break
     if is_transient_error(result):
         raise _UpstreamTransientError(_transient_message(result))
@@ -708,7 +779,7 @@ def _submit_at(client: ZhxgClient, account: dict, data: dict, dklb: str,
 
 
 def _submit(client: ZhxgClient, account: dict, data: dict,
-            dklb: str = "PA") -> tuple[CheckinStatus, str, str | None] | None:
+            dklb: str = "PA", fetched_at: float | None = None) -> tuple[CheckinStatus, str, str | None] | None:
     if flag_true(data.get("sfydk")):
         dksj = _format_dksj(data.get("dksj"))
         return CheckinStatus.SKIPPED, f"今日已打卡（{dksj or '—'}）", dksj
@@ -727,9 +798,9 @@ def _submit(client: ZhxgClient, account: dict, data: dict,
 
     lx = str(data.get("lx") or account.get("lx") or "")
     if lx == "3":
-        return _submit_other(client, account, data, dklb)
+        return _submit_other(client, account, data, dklb, fetched_at=fetched_at)
     if flag_true(data.get("bxwz")):
-        return _submit_unrestricted(client, account, data, dklb)
+        return _submit_unrestricted(client, account, data, dklb, fetched_at=fetched_at)
 
     cached = _coords_for(account)
     location: dict = {}
@@ -750,7 +821,7 @@ def _submit(client: ZhxgClient, account: dict, data: dict,
         # 新版 H5 平安打卡（PA）前端已不再预调 jcqqwzsjsfndk；
         # 若该预检接口对 PA 停用（无任何判定返回）且账号已有保存坐标，降级直接提交。
         if dklb == "PA" and cached is not None and not location:
-            return _submit_direct_pa(client, account, data, dklb, cached)
+            return _submit_direct_pa(client, account, data, dklb, cached, fetched_at=fetched_at)
         distance = location.get("pcMi")
         message = (f"位置校验未通过：{location.get('msg') or location.get('reason') or '—'}"
                    f"（距 {location.get('yxMc') or '?'} {distance if distance is not None else '?'} 米）")
@@ -760,7 +831,7 @@ def _submit(client: ZhxgClient, account: dict, data: dict,
 
     coord = _jitter_coord(client, account, coord, dklb)
     name = location.get("yxMc") or account.get("dkdz") or ""
-    return _submit_at(client, account, data, dklb, coord, name)
+    return _submit_at(client, account, data, dklb, coord, name, fetched_at=fetched_at)
 
 
 def _query_status(client: ZhxgClient, dklb: str = "PA",
@@ -961,6 +1032,7 @@ def _attempt(account: AccountRow | dict, trigger: str) -> CheckinResult:
             raise RuntimeError("账号已停用")
 
         client, response, code, dklb = _business_status(account)
+        status_fetched_at = time.monotonic()
         raw_data = response.get("data")
         data = raw_data if isinstance(raw_data, dict) else {}
         if code == NO_TASK_CODE:
@@ -992,7 +1064,7 @@ def _attempt(account: AccountRow | dict, trigger: str) -> CheckinResult:
             if data:
                 _save_checkin_window(account, data)
             persist_state(account["id"], client)
-            outcome = _submit(client, account, data, dklb)
+            outcome = _submit(client, account, data, dklb, fetched_at=status_fetched_at)
             if outcome is None:
                 return _defer_verification(account, run_at, trigger, dklb)
             status, message, dksj = outcome

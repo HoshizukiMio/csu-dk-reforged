@@ -248,6 +248,15 @@ class TestVerdict:
         with pytest.raises(UpstreamError):
             buildings.check(school, buildings.base())
 
+
+def test_region_for_maps_csu_campuses_and_leaves_outside_empty():
+    assert buildings.region_for(buildings.resolve("升华25栋")) == ("湖南省", "长沙市岳麓区")
+    assert buildings.region_for(buildings.resolve("13舍")) == ("湖南省", "长沙市岳麓区")
+    assert buildings.region_for(buildings.resolve("湘雅1栋")) == ("湖南省", "长沙市岳麓区")
+    assert buildings.region_for(buildings.resolve("湘雅B栋")) == ("湖南省", "长沙市开福区")
+    assert buildings.region_for(buildings.resolve("学生三舍")) == ("湖南省", "长沙市天心区")
+    assert buildings.region_for((116.397, 39.908)) == ("", "")
+
     def test_raises_on_upstream_error(self):
         school = self.NoDistance(None)
         with pytest.raises(UpstreamError):

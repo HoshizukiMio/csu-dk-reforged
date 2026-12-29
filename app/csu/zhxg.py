@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import re
+import time
 from collections.abc import Callable
 from urllib.parse import parse_qsl, quote, urlsplit
 
@@ -358,19 +359,46 @@ class ZhxgClient:
     def check_location(self, jd: float, wd: float, dklb: str = "PA") -> dict:
         return self.post("/qxj-padkglxx/jcqqwzsjsfndk", {"paramsData": {"jd": jd, "wd": wd, "dklb": dklb}})
 
-    def submit_dk(self, jd: float, wd: float, dkbc: str, dkdz: str = "", smsy: str = "", smfj: str = "",
-                  sfwcdk: int = 0, wx_code: str = "") -> dict:
-        # 与新版 H5 doDk() 一致：常规打卡仅提交 jd / wd / dkbc / dkdz；
-        # 外出打卡或附带说明/微信校验码时再补充对应字段。
-        payload: dict[str, object] = {"jd": jd, "wd": wd, "dkbc": dkbc, "dkdz": dkdz}
+    def submit_dk(
+        self,
+        jd: float,
+        wd: float,
+        dkbc: str,
+        dkdz: str = "",
+        smsy: str = "",
+        smfj: str = "",
+        sfwcdk: int = 0,
+        wx_code: str = "",
+        *,
+        dk_nonce: str = "",
+        dwsj: int | None = None,
+        accuracy: float | int = 15,
+        dwly: str = "",
+        dksf: str = "",
+        dkcs: str = "",
+    ) -> dict:
+        # 与 2026-12-29 新版 H5 doDk() 一致：附带防重放票据 dkNonce、服务器对齐定位时间 dwsj 及定位元信息。
+        source = dwly or ("miniprogram" if self.login_mode == LOGIN_MODE_XCX else "navigator")
+        located_at = int(dwsj) if dwsj is not None else int(time.time() * 1000)
+        payload: dict[str, object] = {
+            "jd": jd,
+            "wd": wd,
+            "dkbc": dkbc,
+            "dkdz": dkdz,
+            "dksf": dksf,
+            "dkcs": dkcs,
+            "dkNonce": dk_nonce,
+            "accuracy": accuracy,
+            "dwsj": located_at,
+            "dwly": source,
+            "wxCode": wx_code,
+        }
         if sfwcdk:
             payload["sfwcdk"] = sfwcdk
         if smsy:
             payload["smsy"] = smsy
         if smfj:
             payload["smfj"] = smfj
-        if wx_code:
-            payload["wxCode"] = wx_code
         return self.post("/qxj-padkglxx/xspadk", payload)
 
     def month_stats(self, rq: str, dklb: str = "PA") -> dict:

@@ -1866,3 +1866,77 @@ def test_submit_accepts_integer_200_and_detects_wx_verify_error(user, monkeypatc
     assert res["status"] == "failed"
     assert "微信小程序校验" in res["message"]
     assert any(ev == "checkin.wx_verify_required" for ev, _ in events)
+
+
+def test_submit_sends_dk_nonce_server_aligned_dwsj_and_region(user, monkeypatch):
+    server_ts = 1798554561202
+    client = EngineClient(
+        {
+            "sfydk": 0,
+            "kdk": True,
+            "dkbc": "校内住宿打卡",
+            "dkNonce": "8def65bff2bd45a7bc85225d8b6b681e",
+            "fwqsj": server_ts,
+        },
+        location={"canDk": True, "yxMc": "升华25栋"},
+        after={"sfydk": 1, "dksj": "2026-12-29 22:40:00"},
+    )
+    account = engine_account(user, monkeypatch, client, dkdz="升华25栋")
+
+    result = engine_status(account)
+
+    assert result["status"] == "success"
+    assert client.submitted["dk_nonce"] == "8def65bff2bd45a7bc85225d8b6b681e"
+    assert server_ts <= client.submitted["dwsj"] <= server_ts + 5000
+    assert client.submitted["dksf"] == "湖南省"
+    assert client.submitted["dkcs"] == "长沙市岳麓区"
+    assert client.submitted["dwly"] == "navigator"
+    assert 10 <= client.submitted["accuracy"] <= 50
+
+
+def test_submit_refreshes_nonce_once_when_page_refresh_requested(user, monkeypatch):
+    client = EngineClient(
+        {
+            "sfydk": 0,
+            "kdk": True,
+            "dkbc": "校内住宿打卡",
+            "dkNonce": "stale-nonce-1",
+            "fwqsj": 1798554500000,
+        },
+        location={"canDk": True, "yxMc": "升华25栋"},
+    )
+    account = engine_account(user, monkeypatch, client, dkdz="升华25栋")
+    status_calls = 0
+
+    def dynamic_status(dklb="PA"):
+        nonlocal status_calls
+        status_calls += 1
+        if status_calls == 1:
+            return {"code": "200", "data": {
+                "sfydk": 0, "kdk": True, "dkbc": "校内住宿打卡",
+                "dkNonce": "stale-nonce-1", "fwqsj": 1798554500000,
+            }}
+        if status_calls == 2:
+            return {"code": "200", "data": {
+                "sfydk": 0, "kdk": True, "dkbc": "校内住宿打卡",
+                "dkNonce": "fresh-nonce-2", "fwqsj": 1798554565000,
+            }}
+        return {"code": "200", "data": {"sfydk": 1, "dksj": "2026-12-29 22:41:00"}}
+
+    nonces = []
+
+    def submit_requires_fresh_nonce(**kwargs):
+        nonces.append(kwargs["dk_nonce"])
+        if kwargs["dk_nonce"] != "fresh-nonce-2":
+            return {"code": "500", "message": "请刷新页面后重新打卡"}
+        client.submitted = kwargs
+        return {"code": "200", "message": "成功"}
+
+    client.dk_status = dynamic_status
+    client.submit_dk = submit_requires_fresh_nonce
+
+    result = engine_status(account)
+
+    assert result["status"] == "success"
+    assert nonces == ["stale-nonce-1", "fresh-nonce-2"]
+    assert client.submitted["dwsj"] >= 1798554565000
